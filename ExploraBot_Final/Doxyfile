@@ -1,0 +1,8 @@
+PROJECT_NAME           = ExploraBot_Final
+OUTPUT_LANGUAGE        = Spanish
+OUTPUT_DIRECTORY       = .pio/doxygen
+INPUT                  = src
+FILE_PATTERNS          = *.c *.cpp *.h
+RECURSIVE              = NO
+EXTRACT_STATIC         = YES
+GENERATE_LATEX         = NO

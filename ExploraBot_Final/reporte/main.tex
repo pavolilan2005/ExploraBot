@@ -1,0 +1,158 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-nodecimaldot]{babel}
+\usepackage[margin=2.35cm]{geometry}
+\usepackage{amsmath,booktabs,tabularx,graphicx,xcolor,microtype}
+\usepackage[hidelinks]{hyperref}
+\definecolor{petroleo}{HTML}{125B66}
+\newcommand{\archivo}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\figura}[4]{\begin{figure}[htbp]\centering
+\IfFileExists{#1}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{#1}}{\fbox{\parbox{.8\linewidth}{Figura disponible en el proyecto completo de Overleaf. Archivo: \archivo{#1}.}}}
+\caption{#3}\label{#4}\end{figure}}
+\title{\small Universidad Autónoma de Zacatecas\\Unidad Académica de Ingeniería Eléctrica\\Programa de Ingeniería en Robótica y Mecatrónica\\[1.1em]
+\Large\bfseries\color{petroleo} ExploraBot: navegación diferencial y cartografía de obstáculos mediante sensores de distancia y referencia magnética}
+\author{Pablo Dilan Yahir Rivera Rodríguez\\[.35em]\small Sensores Inteligentes, séptimo semestre\\\small Docente: Dr. Jesús Antonio Nava Pintor}
+\date{27 de noviembre de 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+Se desarrolló un robot diferencial que recorre una pista con cajas, frena ante un obstáculo, evalúa las salidas y transmite su posición estimada a una estación terrena. El prototipo emplea un HC-SR04 frontal, dos VL53L0X a $\pm45^\circ$, encoders, un MPU6050 y un QMC5883P. Una aplicación en Python reconstruye los impactos respecto al norte magnético y conserva la procedencia de cada medición. La comparación entre ruedas y giróscopo permitió identificar deslizamiento durante una prueba de elevación. Los ensayos también evidenciaron que el montaje óptico y el entorno magnético condicionan el mapa antes de cualquier filtrado. El producto final incluye la trayectoria, una vista relativa al chasis y una rejilla de impactos de 40 mm. Se documentan los límites de esta reconstrucción y se propone cómo medir su exactitud en una siguiente iteración.
+\end{abstract}
+\noindent\textbf{Palabras clave:} robótica móvil, odometría diferencial, tiempo de vuelo, fusión sensorial, ESP-NOW, cartografía local.
+
+\section{Objetivo y criterio de diseño}
+El objetivo fue recorrer de forma autónoma una pista interior de geometría inicialmente desconocida y permitir que un observador relacionara el movimiento real con el mapa generado en la PC. La demostración requiere ver al robot avanzar, detenerse antes del contacto, girar aproximadamente un cuarto de vuelta y reanudar su recorrido. Desde la estación también se debe poder ordenar un alto mientras el vehículo se desplaza. Estas condiciones exigen resolver tres problemas diferentes: decidir si hay espacio para moverse, estimar desde dónde se hizo cada medición y comunicar esa estimación a tiempo.
+
+El proyecto se dividió en un vehículo que toma decisiones localmente y una estación que permite observarlo y controlarlo. Tanto el repositorio del robot~\cite{explora} como el diseño previo de la estación terrena~\cite{base} son desarrollos del autor. De este último se reutilizó la PCB, con su ESP32, TFT, indicadores y módulo LoRa. El nuevo firmware emplea ESP-NOW para el enlace de la pista; el radio LoRa permanece deseleccionado.
+
+\section{Arquitectura y circulación de datos}
+\begin{table}[htbp]\centering\small
+\caption{Distribución de funciones en la versión de entrega.}
+\begin{tabularx}{\linewidth}{@{}l X X@{}}\toprule
+Nodo & Entradas y ejecución & Salidas y responsabilidad\\\midrule
+Robot, ESP32 & Los encoders y el eco generan interrupciones. Una tarea adquiere los sensores I\textsuperscript{2}C. El lazo principal consume una instantánea y actualiza la odometría. & El TB6612FNG acciona ambas ruedas por PWM. El robot arbitra órdenes, límites y frenado; publica pose, distancias, tiempos y estado.\\
+Estación, ESP32 & Recibe tramas ESP-NOW por el canal 1. Se asocia al emisor y reenvía los datos por USB a 115200 baudios. & La TFT ST7789 presenta estado, rumbo, distancias y diagnóstico. Otra tarea refresca la pantalla para desacoplarla del puente USB.\\
+PC y panel web & Python interpreta las tramas de la base y transforma las lecturas al marco del mapa. El navegador accede directamente al punto de acceso del robot. & Ambas interfaces ofrecen control manual, potencia, giros, orientación cardinal y alto. La PC conserva la trayectoria y exporta figuras.\\\bottomrule
+\end{tabularx}\end{table}
+
+El lazo de control tiene un período nominal de 10 ms. La telemetría \texttt{EB1} se programa cada 70 ms, alrededor de 14 tramas/s antes de pérdidas. Cada trama incorpora una secuencia y el tiempo del robot. Conservar el instante de adquisición del eco y de cada ToF permite situar el impacto en la pose correspondiente, aunque la PC reciba el paquete después. Un salto de secuencia interrumpe el trazo para que una recta interpolada no oculte un tramo perdido. La tasa efectiva se puede medir con \archivo{tools/verificar_base.py}; la frecuencia programada por sí sola no demuestra continuidad del enlace en una prueba física.
+
+El control remoto utiliza latidos. Si una maniobra gobernada por radio pierde el enlace durante aproximadamente un segundo, el robot pasa a reposo. La orden \texttt{ALTO} tiene prioridad, vacía las órdenes pendientes y mantiene el vehículo detenido durante dos segundos. Al finalizar, vuelve a aceptar órdenes desde reposo. Esto resolvió un problema de operación: después de detener el carro, el usuario necesitaba poder iniciar una maniobra nueva desde la PC.
+
+\section{Instrumentación y fuentes de error}
+\begin{table}[htbp]\centering\small
+\caption{Qué aporta cada sensor y cómo interpretar una lectura problemática.}
+\begin{tabularx}{\linewidth}{@{}l X X@{}}\toprule
+Sensor & Magnitud y uso & Principal limitación observada o prevista\\\midrule
+HC-SR04 & Tiempo de ida y vuelta del sonido. Detecta obstáculos frontales y aporta puntos al mapa desde una posición adelantada 81 mm respecto al eje. & Un eco puede faltar o reflejarse en otra superficie. La dirección exacta dentro del haz es incierta. Un eco ausente deja la distancia sin confirmar.\\
+Dos VL53L0X & Distancia óptica a izquierda y derecha, con orientación diagonal. Apoyan la selección del giro y describen caras laterales de las cajas. & El soporte, el piso y la inclinación influyen en el blanco observado. Se exige estado de medida válido y se aceptan distancias hasta 2000 mm en software.\\
+Encoders & Cuentas firmadas de cada rueda. Proporcionan distancia, velocidad lineal estimada y una estimación independiente del giro. & El deslizamiento y la pérdida de contacto invalidan la equivalencia entre rotación de rueda y avance del chasis.\\
+MPU6050 & Velocidad angular en el eje vertical. Su integral cierra el giro relativo. La aceleración ayuda a detectar manipulación del robot. & El sesgo angular se acumula con el tiempo. El arranque requiere reposo para estimarlo.\\
+QMC5883P & Campo magnético triaxial. Su componente horizontal aporta una referencia de norte; el campo corregido se valida antes de usarlo. & Los motores alteran el campo local. Una medida digital reciente puede ser inadecuada para estimar rumbo.\\
+BME680 & Temperatura, humedad y presión cuando hay lectura vigente. Añade contexto ambiental a la telemetría. & En los registros con campos ambientales \texttt{nan}, dichos valores permanecen sin determinar.\\\bottomrule
+\end{tabularx}\end{table}
+
+El diagnóstico diferencia actividad y validez. Por ejemplo, el QMC aparece verde cuando la muestra reciente pasa el filtro, ámbar cuando hay lectura pero el campo se rechaza y rojo cuando faltan muestras recientes. Un encoder en reposo puede mostrarse gris, porque durante ese intervalo no hay pulsos que permitan verificarlo. Este criterio evita diagnosticar una rueda averiada simplemente por estar parada.
+
+\section{Calibración y estimación de la pose}
+\subsection{Ruedas y cinemática}
+Con el puente de motores deshabilitado, se marca cada llanta y se gira manualmente cinco vueltas hacia adelante. Si $\Delta n_i$ es el cambio firmado del encoder de la rueda $i$, se guarda $C_i=\Delta n_i/5$ en memoria no volátil (NVS). El signo conserva la convención de cada encoder. Con diámetro nominal $D=65$ mm y distancia entre centros de rueda $L=197$ mm, los incrementos de un ciclo son
+\begin{align}
+ d_i &= \pi D\,\frac{\delta n_i}{C_i}, &
+ d &= \frac{d_R+d_L}{2}, &
+ \Delta\psi_e &= \frac{d_R-d_L}{L}.
+\end{align}
+Una vuelta nominal equivale a 204.2 mm. La calibración de cuentas determina cuánta rueda giró; el diámetro efectivo bajo carga, la separación efectiva durante el giro y la adherencia siguen condicionando la distancia física.
+
+Cuando la lectura inercial está vigente y el intervalo temporal es admisible, el firmware combina el giro de las ruedas con la velocidad angular corregida $\omega_z$:
+\begin{align}
+ \Delta\psi &=0.30\,\Delta\psi_e+0.70\,\omega_z\Delta t,\\
+ x_{k+1}&=x_k+d\cos(\psi_k+\Delta\psi/2),\\
+ y_{k+1}&=y_k+d\sin(\psi_k+\Delta\psi/2).
+\end{align}
+Aquí $\omega_z$ se expresa en rad/s. El eje $x$ local apunta al norte cuando $\psi=0$, y $y$ positivo al oeste. En la gráfica se presentan $E=-y$ y $N=x$. La brújula convierte el ángulo positivo hacia la izquierda al azimut convencional creciente hacia el este. Para errores pequeños, un sesgo de rumbo $\delta\psi$ produce aproximadamente $s\,\delta\psi$ de error transversal tras recorrer $s$. Por ejemplo, $5^\circ$ sostenidos durante 1 m equivalen a unos 87 mm: es una estimación geométrica, no una medición del prototipo.
+
+\subsection{Referencia magnética y calibración sin cable}
+El MPU6050 estima su sesgo inicial con 150 muestras en reposo. En el QMC se ajusta el modelo
+\begin{equation}
+ \mathbf m_c=\mathbf A(\mathbf m_b-\mathbf b),
+\end{equation}
+donde $\mathbf b$ representa el desplazamiento del centro de la nube y $\mathbf A$ corrige su forma elipsoidal. Se inclina el robot en los tres ejes para excitar las orientaciones que un giro plano dejaría sin observar. El programa admite ajuste por extremos y por elipsoide, exige al menos 200 muestras y muestra la cobertura y la dispersión de la magnitud corregida. En una captura de desarrollo de 6000 puntos se obtuvo cobertura de 0.97; la dispersión relativa de $|\mathbf m|$ pasó de 19.89\,\% a 4.58\,\%. Esta cifra caracteriza esa captura de calibración. El error angular frente al norte requiere una referencia externa.
+
+Para facilitar la manipulación se implementó captura inalámbrica. La PC abre el USB de la estación, el robot entra en \texttt{CAL\_MAG} con motores detenidos y envía las muestras crudas por ESP-NOW. Tras el ajuste, la base devuelve los coeficientes y límites al robot. El firmware valida los datos, los guarda en NVS y confirma la escritura. El calibrador distingue una confirmación de un envío sin respuesta. Al arrancar, el robot adquiere la referencia con cinco muestras magnéticas estables en reposo. El LED integrado de GPIO2 indica referencia adquirida con muestra vigente. La dirección del chasis puede ser cualquiera.
+
+\subsection{Origen e incertidumbre}
+El norte fija la orientación del plano. El origen se confirma colocando el centro del eje en una marca física conocida. Si se detecta una perturbación inercial con ruedas quietas, la posición puede declararse incierta. La telemetría conserva el rumbo disponible y representa las coordenadas desconocidas con \texttt{nan}. La interfaz permite fijar un nuevo origen en reposo. Un transporte manual suave puede escapar al detector: recuperar una traslación desconocida requiere una observación de posición independiente.
+
+\section{Control de movimiento y recuperación en esquinas}
+El robot avanza mientras el frente está confirmado y hay holgura lateral. El umbral frontal configurado es 200 mm desde el sonar; el límite lateral es 60 mm desde cada ToF y se considera un margen adicional de 20 mm en el frenado preventivo. Los mínimos observados en el montaje fueron 38 mm a la izquierda y 48 mm a la derecha. Esperar hasta esos mínimos dejaría poca distancia para detener la carrocería. La potencia disponible puede ajustarse desde las interfaces. Su porcentaje representa una consigna de actuación; la velocidad indicada en cm/s se estima con los encoders.
+
+Al encontrar una caja se frena, se evalúan las salidas y se realiza el giro. Una primera lógica reactiva podía alternar derecha e izquierda y volver al mismo punto. La revisión registra las orientaciones ya evaluadas respecto al rumbo de entrada. Si frente, izquierda y derecha quedan bloqueados, contempla regresar por donde llegó. Después de unos 200 mm de avance en la maniobra de salida, se libera esa memoria local. De este modo el robot puede resolver la esquina sin mantener un mapa global de planificación.
+
+El giro relativo compara el objetivo con la integral del MPU. Tras frenar, comprueba el reposo y permite hasta cuatro pulsos de ajuste con tolerancia configurada de $\pm1^\circ$. Para los comandos cardinales se usa la referencia magnética y una tolerancia de $\pm4^\circ$, con hasta tres correcciones. La distinción importa: una vuelta relativa repetible puede terminar en un rumbo absoluto sesgado si el campo local está perturbado. El estado final informa si la maniobra quedó fuera de margen.
+
+\section{Cartografía desde la estación}
+Para un sensor con orientación $\alpha$ respecto al frente, distancia $r$ y desplazamiento de montaje $(a,\ell)$, donde $\ell$ es positivo hacia la izquierda, el punto en coordenadas del chasis es $u=a+r\cos\alpha$, $v=\ell+r\sin\alpha$. La transformación a la gráfica es
+\begin{align}
+ E_p &= -y-u\sin\psi-v\cos\psi,\\
+ N_p &= x+u\cos\psi-v\sin\psi .
+\end{align}
+El montaje final conserva los ToF a $+45^\circ$ y $-45^\circ$. Para ambos, el modelo actual aproxima el centro óptico al centro del eje $(a,\ell)=(0,0)$; medir estos desplazamientos físicos mejoraría la reconstrucción de paredes próximas. Para el sonar se incorpora su desplazamiento frontal. Al girar, incluso una medición correcta genera un punto incorrecto si se proyecta con el rumbo de una trama posterior. El programa interpola la pose cuando dispone de historial temporal adecuado y descarta observaciones que no puede situar con suficiente confianza.
+
+La vista global presenta norte arriba. La opción de seguimiento centra la posición y conserva esa orientación. En la vista relativa el frente del robot apunta arriba y son los obstáculos los que se desplazan y giran alrededor de él. Al perder la referencia de posición, la flecha puede permanecer en el centro de esta última vista mientras se solicita fijar origen. Los controles de capas permiten inspeccionar por separado el sonar y cada haz óptico.
+
+\figura{figuras/01-inicial.png}{.37\textheight}{Mapa de una prueba temprana. Los retornos laterales dibujan contornos continuos y algunos impactos del sonar frontal quedan separados de la trayectoria. El eje está referido al norte magnético.}{fig:inicial}
+
+Para depurar el mapa se conserva la medición original y se añade una máscara de visualización. Un impacto que cae dentro de una franja total de 140 mm, es decir, a 70 mm o menos del centro de un segmento posteriormente atravesado por el eje, puede ocultarse. Los saltos de pose grandes se excluyen de esa operación. El ancho se evaluó en versiones sucesivas: al ampliarlo se abrían pasillos falsamente cerrados, pero también desaparecían bordes plausibles. El valor final de 140 mm es una decisión experimental de presentación.
+
+\figura{figuras/02-recorrido.png}{.42\textheight}{Vista final por sensor. La trayectoria aparece en cian, el HC-SR04 en coral, el ToF izquierdo en verde y el derecho en violeta. La brújula indica $263.5^\circ$ y la posición estimada queda 742 mm al oeste y 345 mm al sur del origen.}{fig:vivo}
+
+La estación agrupa los impactos en celdas cuadradas de 40 mm. Cada celda indica un impacto aislado, repetición de un sensor o coincidencia de varios sensores. Encuadrar el recorrido limita la vista a la trayectoria más un margen de 350 mm y permite recuperar los puntos lejanos al desactivar el encuadre. La figura~\ref{fig:final} muestra cómo el borde inferior y parte del contorno derecho reúnen observaciones de distintos sensores. La repetición puede contener errores correlacionados de odometría; por ello, la coincidencia expresa evidencia, no una probabilidad calibrada de ocupación. En el fondo oscuro quedan tanto zonas sin explorar como lugares sin impacto visible.
+
+\figura{figuras/03-final.png}{.52\textheight}{Reconstrucción final por celdas de 40 mm. La tonalidad distingue el número y la procedencia de los impactos. La cruz marca el origen y el trazo claro, el camino estimado. Las tres imágenes son capturas del autor; la prueba temprana y la final corresponden a recorridos distintos.}{fig:final}
+
+\section{Resultados, fallas y decisiones correctivas}
+\begin{table}[htbp]\centering\small
+\caption{Giros seleccionados de la telemetría de desarrollo, expresados en grados. Los registros ilustran condiciones distintas de ensayo.}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Condición & Objetivo & MPU & Encoders & QMC & Fusión\\\midrule
+Giro en pista & $+90$ & $+92.0$ & $+83.8$ & $+134.2$ & $+89.6$\\
+Regreso en pista & $-90$ & $-92.8$ & $-84.4$ & $-135.0$ & $-90.3$\\
+Elevado tras girar $\sim57^\circ$ & $+90$ & $+57.6$ & $+158.7$ & --- & $+88.0$\\
+Giro con chasis casi inmóvil & $-90$ & $+0.5$ & $-292.1$ & $-0.0$ & $-87.3$\\\bottomrule
+\end{tabular}\end{table}
+El último ensayo explica una decisión central del control. Al combinar las dos fuentes, $0.30(-292.1)+0.70(0.5)=-87.28^\circ$: la estimación compuesta se aproximó al objetivo pese a que el giróscopo registró escasa rotación. La contribución de los encoders ocultó la falta de giro del chasis. Por ello, el controlador final comprueba el progreso angular con el MPU y reporta ausencia de progreso, mientras conserva la estimación combinada para odometría. En otros ensayos, el ajuste fino produjo errores reportados de $+0.11^\circ$ y $+0.20^\circ$, y también de $-0.42^\circ$ y $+0.63^\circ$. Son residuos internos frente al MPU. La dispersión observada motivó mantener una tolerancia operativa de un grado.
+
+\paragraph{Montaje óptico.} Durante las primeras pruebas los laterales indicaban aproximadamente 300--400 mm en zonas aparentemente libres. Al elevar un poco el robot aparecieron lecturas cercanas a 1800 mm. Tras modificar el montaje se comunicaron valores de 1700 mm o más. El resultado es compatible con una contribución del piso, del borde del soporte o de la inclinación del módulo. La causa individual no quedó aislada experimentalmente. Se mantuvo la geometría diagonal en el mapa y se revisó la ubicación física de los módulos antes de seguir ampliando el filtro de puntos atravesados.
+
+\paragraph{Motor, comunicaciones e integración.} Una interrupción intermitente del motor izquierdo desapareció después de revisar la conexión. La calibración independiente de cada rueda permite comprobar qué contador cambia con cada vuelta. En la estación se observaron eventos de enlace perdido; separar la atención al USB, los latidos y el dibujo redujo la dependencia del refresco gráfico. Durante la integración surgieron, además, errores de incorporación de la página HTML y un conflicto de enlazado de la biblioteca C en la base. Se verificó la generación de binarios de ambos equipos con el entorno ESP-IDF. La versión presentada corresponde a ExploraBot 1.0.30 y estación 1.0.7.
+
+\paragraph{Alcance de la validación.} Las figuras documentan la forma del recorrido estimado, los impactos y la lectura de orientación. La posición final de la figura~\ref{fig:vivo} equivale a un desplazamiento estimado de $\sqrt{742^2+345^2}\simeq818$ mm desde el origen. Para convertir ese resultado en error de localización hace falta medir en el piso la posición real del centro del eje. Tampoco se dispone de una serie completa de distancias reales a las caras de las cajas para calcular un error cuadrático medio del mapa. Los 40 mm describen la discretización elegida.
+
+\section{Trabajo futuro y criterios de comprobación}
+\subsection{Cuatro ToF y geometría de montaje}
+Se propone conservar los dos sensores diagonales y añadir otros dos a $\pm90^\circ$. Los primeros anticiparían esquinas; los transversales medirían la distancia lateral a una pared paralela al avance y detectarían el inicio de una abertura al pasar junto a ella. Para cada módulo se medirían altura, desplazamiento longitudinal y lateral, y orientación real del eje óptico. Los cuatro VL53L0X requieren una estrategia de direccionamiento al arrancar: se puede extender la habilitación secuencial mediante XSHUT con suficientes salidas, o emplear un multiplexor I\textsuperscript{2}C si el presupuesto de pines lo aconseja. Cada medición debería conservar su propio tiempo y estado. El ensayo comparativo usaría las mismas cajas y trayectorias, cuantificando el error perpendicular de los impactos respecto a cada cara y el ancho reconstruido de un pasillo conocido.
+
+\subsection{Rediseño del chasis y del soporte magnético}
+Se propone montar el QMC en un soporte rígido, alejado de motores, puente y recorridos de corriente de potencia. La distancia óptima se determinaría por medición: con el chasis fijo en varias orientaciones, registrar campo, rumbo y proporción de muestras rechazadas a distintos niveles de PWM, primero con motores apagados y luego accionados. Se compararían posiciones candidatas con idéntico protocolo. El diseño debe considerar el retorno de corriente de los cables, materiales de fijación y repetibilidad del ángulo de montaje. Después del montaje definitivo se repetirían el ajuste elipsoidal y la alineación entre eje del sensor y frente del robot. Separar los motores del sensor tiene especial interés porque un ajuste estático difícilmente representa una perturbación que cambia con la corriente.
+
+\subsection{Indicador de batería}
+El siguiente diseño incorporaría medida de tensión de batería con divisor resistivo y un canal ADC disponible, preferiblemente de ADC1 en el ESP32 que opera con radio. Antes de fijar resistencias se identificarían química, número de celdas, tensión máxima cargada y margen del ADC configurado. Para un divisor de resistencias superior e inferior $R_1,R_2$,
+\[
+ V_{\rm bat}=V_{\rm ADC}\frac{R_1+R_2}{R_2}.
+\]
+Se calibraría la conversión frente a un multímetro y se registrarían tanto la tensión filtrada como su caída durante arranque y giro. La TFT, el panel web y Python podrían indicar voltaje y advertencia con histéresis. La estimación porcentual necesitaría una curva de descarga de la batería real. Hasta caracterizarla es preferible informar volts y condiciones de ensayo. Un objetivo adicional sería correlacionar las caídas de tensión con fallos de comunicación, sin atribuir causalidad a partir de una sola coincidencia.
+
+\subsection{Prueba reproducible y extensión del mapa}
+La grabación de tramas EB1 con tiempo de llegada permitiría comparar algoritmos sobre el mismo recorrido. Se propone medir varias repeticiones en ambos sentidos, conservar coordenadas físicas de las cajas y registrar error de posición final, error angular, distancia mínima al frenar y fracción de secuencias perdidas. Para cuantificar la orden \texttt{ALTO} se puede correlacionar su emisión con el último movimiento visible en video. Una rejilla de ocupación futura podría acumular evidencia de espacio libre a lo largo de cada haz válido y de obstáculo en su extremo. Con esa distinción se podría ensayar exploración por fronteras y comparar la frecuencia de regreso a callejones ya visitados.
+
+\section{Conclusiones}
+La contribución principal de ExploraBot es la trazabilidad entre acción, medición y representación. El registro de una rueda que siguió girando con el chasis levantado permitió explicar matemáticamente una falsa llegada al objetivo. La comparación de alcances a distintas alturas mostró por qué el montaje físico merece tanta atención como el filtrado. Finalmente, el mapa por sensor y su representación por celdas permiten identificar qué superficies tienen respaldo de varias observaciones. La siguiente mejora de precisión depende de medir la geometría real del montaje y contrastar las estimaciones con referencias físicas conocidas.
+
+\begin{thebibliography}{9}
+\bibitem{explora} P. D. Y. Rivera Rodríguez, \emph{ExploraBot}. Repositorio del autor. \url{https://github.com/pavolilan2005/ExploraBot}. Archivos de referencia de la versión de entrega: \archivo{src/main.c}, \archivo{src/config.h}, \archivo{src/drive.c}, \archivo{src/sensors.cpp}, \archivo{src/link.c}, \archivo{fase2/mapa.py} y \archivo{tools/calibrar_magnetometro.py}.
+\bibitem{base} P. D. Y. Rivera Rodríguez, \emph{EstacionTerrena}. Repositorio del autor y antecedente del hardware empleado como estación base. \url{https://github.com/pavolilan2005/EstacionTerrena}. El firmware específico de esta práctica se encuentra en \archivo{fase2/base} del proyecto ExploraBot.
+\end{thebibliography}
+\end{document}
+

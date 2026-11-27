@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- Panel local de ExploraBot -->
+<html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ExploraBot · Control local</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#112320;color:#f0f6f2;font:16px/1.45 Inter,system-ui,sans-serif}main{max-width:32rem;margin:auto;padding:1.2rem}
+h1{font-size:2.2rem;margin:.2rem 0}h2{font-size:1.05rem;margin:1.35rem 0 .55rem}section{padding:1rem;background:#1b3430;border-radius:14px}
+#state{display:block;font-size:1.25rem}#detail,small{color:#bcd1cb}.grid{display:grid;grid-template-columns:1fr 1fr;gap:.5rem}
+button{border:1px solid #65837b;border-radius:9px;padding:.8rem .4rem;background:#28453f;color:white;font:inherit;font-weight:650;cursor:pointer}
+button:active{transform:scale(.98)}button:disabled{opacity:.45}.start{background:#9fe8bb;color:#123221}.stop{background:#ac3238}.wide{grid-column:1/-1}
+.ranges{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.4rem;margin:.8rem 0 0}.ranges dt{color:#bcd1cb;font-size:.85rem}.ranges dd{margin:0;font-weight:650;font-variant-numeric:tabular-nums}
+</style><main><h1>ExploraBot</h1><p id="versiones">Consultando versiones…</p><section><strong id="state">Conectando…</strong><span id="detail"></span>
+<dl class="ranges" aria-label="Distancias del robot">
+<div><dt>Izquierda</dt><dd id="left">—</dd></div>
+<div><dt>Frente</dt><dd id="front">—</dd></div>
+<div><dt>Derecha</dt><dd id="right">—</dd></div>
+</dl><p>Velocidad medida: <strong id="speed">—</strong></p></section>
+<p><label for="power">Potencia de marcha</label> <select id="power" disabled><option value="70">70 %</option><option value="85">85 %</option><option value="100" selected>100 %</option></select></p>
+<section><h2>Sensores</h2><div class="grid" id="sensores"></div></section>
+<h2>Recorrido autónomo</h2><div class="grid"><button class="start" data-cmd="INICIAR" disabled>Iniciar recorrido</button><button class="stop" data-cmd="ALTO">Alto</button></div>
+<h2>Movimiento manual</h2><div class="grid"><button data-cmd="ADELANTE" disabled>Adelante</button><button data-cmd="ATRAS" disabled>Atrás</button><button data-cmd="IZQUIERDA" disabled>Rotar izquierda</button><button data-cmd="DERECHA" disabled>Rotar derecha</button></div><small>Hasta 2 segundos por pulsación.</small>
+<h2>Marcha continua</h2><div class="grid"><button data-cmd="ADEL_CONT" disabled>Adelante continuo</button><button data-cmd="ATRAS_CONT" disabled>Atrás continuo</button></div><small>Hasta pulsar Alto o perder la conexión con este panel.</small>
+<h2>Orientación magnética</h2><div class="grid"><button data-cmd="APUNTAR NORTE" disabled>Norte</button><button data-cmd="APUNTAR SUR" disabled>Sur</button><button data-cmd="APUNTAR ESTE" disabled>Este</button><button data-cmd="APUNTAR OESTE" disabled>Oeste</button></div>
+<h2>Giro por ángulo</h2><div class="grid"><button data-cmd="GIRO 90" disabled>90° izquierda</button><button data-cmd="GIRO -90" disabled>90° derecha</button></div>
+<h2>Posición local</h2><p id="xy"></p><button data-cmd="ORIGEN" disabled>Fijar aquí (0, 0)</button>
+<p id="feedback" role="status"></p></main><script>
+const state=document.querySelector('#state'), detail=document.querySelector('#detail'), feedback=document.querySelector('#feedback');
+const controls=[...document.querySelectorAll('[data-cmd]')];
+function enableMotion(ready){for(const button of controls) if(button.dataset.cmd!=='ALTO') button.disabled=!ready}
+function showRanges(front,left,right){
+  for(const [id,value,missing] of [['front',front,'sin eco'],['left',left,'sin lectura'],['right',right,'sin lectura']]){
+    const valid=value && value.trim() && Number.isFinite(Number(value)) && Number(value)>0;
+    document.getElementById(id).textContent=valid ? value+' mm' : missing;
+  }
+}
+const nombres=['MPU6050','Magnetómetro QMC','HC-SR04','ToF izquierdo','ToF derecho','BME680','Encoder izquierdo','Encoder derecho'];
+const leds=nombres.map(()=>document.getElementById('sensores').appendChild(document.createElement('span')));
+function salud(codigos=''){
+  const colores={G:'#66dd74',A:'#ffd166',R:'#ff8278',N:'#a6aeb5'};
+  leds.forEach((led,i)=>{
+    const c=codigos[i] || 'N';
+    led.style.color=colores[c];
+    const aviso=i===1?'campo rechazado':i===2?'sin eco':i>=6?'sin pulsos':'sin distancia válida';
+    led.textContent=nombres[i]+' · '+({G:'OK',A:aviso,R:'sin muestra',N:'—'}[c]);
+  });
+}
+salud();
+let ultimaSecuencia='',ultimoCambio=0;
+const power=document.getElementById('power');
+const client=(crypto.getRandomValues(new Uint32Array(1))[0] || 1).toString(16).padStart(8,'0');
+let keepAlive=false,changingPower=false;
+async function send(cmd){
+  const response=await fetch('/orden',{method:'POST',headers:{'X-ExploraBot':'1','X-Control':client},body:cmd});
+  const msg=await response.text();
+  if(!response.ok) throw Error(msg);
+  return msg;
+}
+power.onchange=async()=>{
+  changingPower=true;
+  try{feedback.textContent=await send('POTENCIA '+power.value)}
+  catch{feedback.textContent='Potencia sin confirmar'}
+  finally{changingPower=false}
+};
+async function poll(){
+  try{
+    const response=await fetch('/estado',{cache:'no-store',headers:keepAlive?{'X-Control':client}:{},signal:AbortSignal.timeout(2500)});
+    document.getElementById('versiones').textContent='ExploraBot '+(response.headers.get('X-Robot-Version') || '—')+
+      ' · Estación '+(response.headers.get('X-Base-Version') || 'sin enlace');
+    const f=(await response.text()).split(',');
+    if(!response.ok || f[0]!=='EB1') throw Error();
+    if(f[1]!==ultimaSecuencia){ultimaSecuencia=f[1];ultimoCambio=performance.now()}
+    if(performance.now()-ultimoCambio>1000) throw Error();
+    salud(f.length===22 && /^[GARN]{8}$/.test(f[19])?f[19]:'');
+    state.textContent=f[9]+' · '+f[10];
+    const speed=Number(f.at(-2));
+    document.getElementById('speed').textContent=f.at(-2) && Number.isFinite(speed)?speed.toFixed(1)+' cm/s':'Sin medición';
+    power.disabled=f[9]==='ALTO';
+    if(f[9]==='ALTO') keepAlive=false;
+    if(!changingPower && ['70','85','100'].includes(f.at(-1))) power.value=f.at(-1);
+    showRanges(f[6],f[7],f[8]);
+    detail.textContent=Number.isFinite(Number(f[5]))?'Rumbo magnético: '+f[5]+'°':'Esperando norte magnético';
+    document.querySelector('#xy').textContent=Number.isFinite(Number(f[3])) && Number.isFinite(Number(f[4]))
+      ? 'X: '+f[3]+' mm · Y: '+f[4]+' mm (odometría)' : 'Posición local sin referencia disponible';
+    enableMotion(f[9]==='QUIETO');
+  }catch{salud();power.disabled=true;document.getElementById('speed').textContent='Sin datos';showRanges();document.querySelector('#xy').textContent='Sin datos';state.textContent='Sin telemetría';detail.textContent='Comprueba la conexión a ExploraBot.';enableMotion(false)}
+  setTimeout(poll,500);
+}
+for(const button of controls) button.onclick=async()=>{
+  const cmd=button.dataset.cmd;
+  if(cmd==='ORIGEN' && !confirm('¿Usar este punto como origen del mapa local?')) return;
+  try{
+    if(cmd==='ALTO') keepAlive=false;
+    if(cmd==='ADEL_CONT' || cmd==='ATRAS_CONT') keepAlive=true;
+    feedback.textContent=cmd+' · '+await send(cmd);
+  }catch{feedback.textContent='Sin confirmación de '+cmd+'. Comprueba la conexión.'}
+};
+poll();
+</script></html>
